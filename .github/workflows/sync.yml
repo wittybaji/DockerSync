@@ -1,0 +1,33 @@
+name: Sync ghcr.io to Docker Hub
+
+on:
+  workflow_dispatch:
+    inputs:
+      ghcr_image:
+        description: "wg-easy/wg-easy"
+        required: true
+      tag:
+        description: "latest"
+        required: true
+        default: "latest"
+      dockerhub_repo:
+        description: "wg-easy/wg-easy"
+        required: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Pull from ghcr.io and push to Docker Hub
+        run: |
+          SRC="ghcr.io/${{ inputs.ghcr_image }}:${{ inputs.tag }}"
+          DST="${{ inputs.dockerhub_repo }}:${{ inputs.tag }}"
+          docker pull "$SRC"
+          docker tag "$SRC" "$DST"
+          docker push "$DST"
