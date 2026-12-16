@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -28,14 +28,12 @@ jobs:
             target="${DH_USER}/${dst}"
             echo "=== Checking: $src -> $target ==="
 
-            # 获取上游 ghcr.io 镜像的 Digest
             src_digest=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
             if [ -z "$src_digest" ]; then
               echo "Failed to inspect source: $src"
               exit 1
             fi
 
-            # 获取当前 Docker Hub 目标镜像的 Digest（首次同步或目标不存在时为空）
             dst_digest=$(docker buildx imagetools inspect "$target" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
 
             if [ -n "$dst_digest" ] && [ "$src_digest" = "$dst_digest" ]; then
