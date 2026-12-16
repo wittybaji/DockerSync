@@ -3,7 +3,6 @@ name: Batch Sync ghcr.io to Docker Hub
 on:
   workflow_dispatch:
   schedule:
-    # 北京时间每天凌晨 4:00 = UTC 20:00
     - cron: "0 20 * * *"
 
 jobs:
@@ -24,14 +23,23 @@ jobs:
           DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
           while IFS=' ' read -r src dst || [ -n "$src" ]; do
+            src=$(printf '%s' "$src" | tr -d '\r')
+            dst=$(printf '%s' "$dst" | tr -d '\r')
             [[ -z "$src" || "$src" =~ ^# ]] && continue
             target="${DH_USER}/${dst}"
             echo "=== Checking: $src -> $target ==="
 
-            src_digest=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
+            src_digest=""
+            for attempt in 1 2 3; do
+              src_digest=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest.Digest}}' 2>&1 | tr -d '"') && break
+              echo "Attempt $attempt failed for $src: $src_digest"
+              src_digest=""
+              sleep 3
+            done
+
             if [ -z "$src_digest" ]; then
-              echo "Failed to inspect source: $src"
-              exit 1
+              echo "::warning::Failed to inspect source: $src, skipping."
+              continue
             fi
 
             dst_digest=$(docker buildx imagetools inspect "$target" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
