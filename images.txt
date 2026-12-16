@@ -1,0 +1,5 @@
+ghcr.io/metacubex/mihomo:latest mihomo:latest
+ghcr.io/metacubex/metacubexd:latest metacubexd:latest
+ghcr.io/caddybuilds/caddy-cloudflare:latest caddy:latest
+ghcr.io/fatedier/frps:latest frps:latest
+ghcr.io/wg-easy/wg-easy:latest wg-easy:latest
