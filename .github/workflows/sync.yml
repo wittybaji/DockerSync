@@ -1,33 +1,48 @@
-name: Sync ghcr.io to Docker Hub
+name: Batch Sync ghcr.io to Docker Hub
 
 on:
   workflow_dispatch:
-    inputs:
-      ghcr_image:
-        description: "wg-easy/wg-easy"
-        required: true
-      tag:
-        description: "latest"
-        required: true
-        default: "latest"
-      dockerhub_repo:
-        description: "wg-easy/wg-easy"
-        required: true
+  schedule:
+    # 北京时间每天凌晨 4:00 = UTC 20:00
+    - cron: "0 20 * * *"
 
 jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Pull from ghcr.io and push to Docker Hub
+      - name: Sync images only when upstream digest changes
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          SRC="ghcr.io/${{ inputs.ghcr_image }}:${{ inputs.tag }}"
-          DST="${{ inputs.dockerhub_repo }}:${{ inputs.tag }}"
-          docker pull "$SRC"
-          docker tag "$SRC" "$DST"
-          docker push "$DST"
+          while IFS=' ' read -r src dst || [ -n "$src" ]; do
+            [[ -z "$src" || "$src" =~ ^# ]] && continue
+            target="${DH_USER}/${dst}"
+            echo "=== Checking: $src -> $target ==="
+
+            # 获取上游 ghcr.io 镜像的 Digest
+            src_digest=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
+            if [ -z "$src_digest" ]; then
+              echo "Failed to inspect source: $src"
+              exit 1
+            fi
+
+            # 获取当前 Docker Hub 目标镜像的 Digest（首次同步或目标不存在时为空）
+            dst_digest=$(docker buildx imagetools inspect "$target" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
+
+            if [ -n "$dst_digest" ] && [ "$src_digest" = "$dst_digest" ]; then
+              echo "Unchanged (digest: $src_digest), skipping push."
+              continue
+            fi
+
+            echo "Update detected ($dst_digest -> $src_digest), pushing..."
+            docker buildx imagetools create --tag "$target" "$src"
+          done < images.txt
