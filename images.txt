@@ -1,4 +1,4 @@
 ghcr.io/metacubex/mihomo:latest mihomo:latest
 ghcr.io/metacubex/metacubexd:latest metacubexd:latest
 ghcr.io/fatedier/frps:latest frps:latest
-ghcr.io/wg-easy/wg-easy:15 wg-easy:latest
+ghcr.io/wg-easy/wg-easy:15 wg-easy:15
