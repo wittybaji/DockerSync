@@ -1,68 +1,122 @@
-name: Batch Sync ghcr.io to Docker Hub
+name: Sync images to Docker Hub
 
 on:
   workflow_dispatch:
   schedule:
-    # 北京时间每天凌晨 4:00 = UTC 20:00
-    - cron: "0 20 * * *"
+    - cron: "0 20 * * *"  # 每天北京时间 04:00
+  push:
+    branches: [main]
+    paths: [images.txt]
+
+concurrency:
+  group: dockerhub-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
 
 jobs:
   sync:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Log in to ghcr.io
-        uses: docker/login-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Sync images only when upstream digest changes
+      - name: 同步镜像并校验 Digest
+        shell: bash
         env:
           DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
         run: |
-          while IFS=' ' read -r src dst || [ -n "$src" ]; do
-            src=$(printf '%s' "$src" | tr -d '\r')
-            dst=$(printf '%s' "$dst" | tr -d '\r')
-            [[ -z "$src" || "$src" =~ ^# ]] && continue
-            target="${DH_USER}/${dst}"
-            echo "=== Checking: $src -> $target ==="
+          set -euo pipefail
+          updated=0
+          skipped=0
+          failed=0
+          line_no=0
+          printf '## 镜像同步结果\n\n| 行号 | 目标镜像 | 结果 |\n|---|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
 
-            src_digest=""
+          # 仅首次检查目标时允许标签不存在。
+          inspect_digest() {
+            local ref=$1 mode=$2 attempt output digest
             for attempt in 1 2 3; do
-              src_digest=$(docker buildx imagetools inspect "$src" --format '{{json .Manifest.Digest}}' 2>&1 | tr -d '"')
-              if [[ "$src_digest" == sha256:* ]]; then
-                break
+              if output=$(docker buildx imagetools inspect "$ref" 2>&1); then
+                digest=$(awk '$1 == "Digest:" {print $2; exit}' <<< "$output")
+                if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                  printf '%s\n' "$digest"
+                  return 0
+                fi
+                echo "无法解析 $ref 的 Digest" >&2
+              elif [[ "$mode" == target && "$output" =~ (:\ not\ found|manifest\ unknown|MANIFEST_UNKNOWN|404\ Not\ Found) ]]; then
+                return 0
+              else
+                echo "检查 $ref 失败 ($attempt/3) $output" >&2
               fi
-              echo "Attempt $attempt failed for $src: $src_digest"
-              src_digest=""
-              sleep 3
+              if (( attempt < 3 )); then sleep 3; fi
             done
+            return 1
+          }
 
-            if [ -z "$src_digest" ]; then
-              echo "::warning::Failed to inspect source: $src, skipping."
+          report() {
+            printf '| %s | %s | %s |\n' "$line_no" "$dst" "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          fail_image() {
+            failed=$((failed + 1))
+            echo "::error file=images.txt,line=$line_no::$1 ($src)"
+            report "❌ $1"
+          }
+
+          while IFS= read -r line || [[ -n "$line" ]]; do
+            line_no=$((line_no + 1))
+            line=${line%$'\r'}
+            read -r src dst extra <<< "${line%%#*}"
+            [[ -n "$src" ]] || continue
+            if [[ -z "$dst" || -n "$extra" || "$src" == -* || "$dst" == */* ]]; then
+              dst="—"
+              fail_image "请填写源镜像和目标镜像，目标不带用户名"
               continue
             fi
 
-            dst_digest=$(docker buildx imagetools inspect "$target" --format '{{json .Manifest.Digest}}' 2>/dev/null | tr -d '"')
-
-            if [ -n "$dst_digest" ] && [ "$src_digest" = "$dst_digest" ]; then
-              echo "Unchanged (digest: $src_digest), skipping push."
-              continue
+            target="docker.io/$DH_USER/$dst"
+            echo "检查 $src -> $dst"
+            if ! src_digest=$(inspect_digest "$src" source); then
+              fail_image "源镜像检查失败"
+            elif ! dst_digest=$(inspect_digest "$target" target); then
+              fail_image "目标镜像检查失败"
+            elif [[ "$src_digest" == "$dst_digest" ]]; then
+              skipped=$((skipped + 1))
+              report "无变化"
+            else
+              # 用本次检查的 Digest 固定源版本，避免同步期间 latest 发生变化。
+              repo=${src%@*}
+              if [[ "${repo##*/}" == *:* ]]; then repo=${repo%:*}; fi
+              if ! docker buildx imagetools create --prefer-index=false --tag "$target" "$repo@$src_digest"; then
+                fail_image "推送失败"
+              elif ! actual=$(inspect_digest "$target" verify); then
+                fail_image "推送后无法读取目标"
+              elif [[ "$actual" != "$src_digest" ]]; then
+                echo "预期 $src_digest，实际 $actual"
+                fail_image "推送后 Digest 不一致"
+              else
+                updated=$((updated + 1))
+                report "✅ 已更新并校验"
+              fi
             fi
-
-            echo "Update detected ($dst_digest -> $src_digest), pushing..."
-            docker buildx imagetools create --tag "$target" "$src"
           done < images.txt
+
+          printf '\n已更新 %d，未变化 %d，失败 %d\n' "$updated" "$skipped" "$failed" >> "$GITHUB_STEP_SUMMARY"
+          if (( failed > 0 )); then exit 1; fi
